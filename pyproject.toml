@@ -1,0 +1,46 @@
+[build-system]
+requires      = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.backends.legacy:build"
+
+[project]
+name        = "optionscreener"
+version     = "0.1.0"
+description = "Real-time options screening engine with local AI risk adviser"
+requires-python = ">=3.11"
+readme      = "README.md"
+license     = { text = "MIT" }
+
+[project.scripts]
+optionscreener = "optionscreener.main:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+
+# ---------------------------------------------------------------------------
+# pytest
+# ---------------------------------------------------------------------------
+[tool.pytest.ini_options]
+asyncio_mode   = "auto"
+testpaths      = ["tests"]
+log_cli        = true
+log_cli_level  = "WARNING"
+
+# ---------------------------------------------------------------------------
+# Coverage
+# ---------------------------------------------------------------------------
+[tool.coverage.run]
+source   = ["optionscreener"]
+omit     = ["*/tests/*", "*/scripts/*"]
+
+[tool.coverage.report]
+show_missing = true
+fail_under   = 70
+
+# ---------------------------------------------------------------------------
+# Ruff (fast linter / formatter)
+# ---------------------------------------------------------------------------
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+select = ["E", "F", "W", "I", "UP", "B", "SIM"]
+ignore = ["E501", "B008"]
