@@ -36,7 +36,7 @@ WebSocket feed (Polygon.io)
 
 ```bash
 # 1. Clone and enter project
-git clone <repo> optionscreener && cd optionscreener
+git clone <repo> AeroQuant && cd AeroQuant
 
 # 2. Bootstrap environment (installs deps, sets up Ollama P-core affinity)
 bash scripts/setup_intel.sh
@@ -50,7 +50,7 @@ $EDITOR .env   # set POLYGON_API_KEY and OLLAMA_MODEL
 ollama pull llama3:8b
 
 # 5. Run (conservative profile, SPY + QQQ + AAPL)
-python -m optionscreener.main --profile conservative --symbols SPY QQQ AAPL
+python -m AeroQuant.main --profile conservative --symbols SPY QQQ AAPL
 ```
 
 ---
@@ -58,8 +58,8 @@ python -m optionscreener.main --profile conservative --symbols SPY QQQ AAPL
 ## Directory Structure
 
 ```
-optionscreener/
-├── optionscreener/
+AeroQuant/
+├── AeroQuant/
 │   ├── __init__.py
 │   ├── main.py                    ← orchestration loop + CLI entry point
 │   ├── ingestion/
@@ -125,7 +125,7 @@ optionscreener/
 ## Extending the System
 
 **Add a new data provider (e.g. Alpaca):**
-1. Create `optionscreener/ingestion/alpaca_client.py`
+1. Create `AeroQuant/ingestion/alpaca_client.py`
 2. Subclass `BaseDataClient`
 3. Implement the 5 abstract methods
 4. Wire it in `main.py` based on `DATA_PROVIDER` env var
@@ -144,5 +144,5 @@ Set `OLLAMA_MODEL=mistral:7b` (or any Ollama tag) in `.env` — no code changes.
 ## Running Tests
 
 ```bash
-pytest tests/ -v --cov=optionscreener
+pytest tests/ -v --cov=AeroQuant
 ```
