@@ -1,148 +1,91 @@
-# Options Screener & AI Risk Adviser
+# AeroQuant — Options Screening Engine
 
-Real-time options screening engine with local AI risk evaluation.  
-Built for Intel Core Ultra 9 (NUC 15 Pro+) on Debian GNU/Linux.
+Real-time options screening engine with local AI risk adviser.
+**No API key required** — uses Yahoo Finance (free, 15-min delayed data).
+
+## Architecture
 
 ```
-WebSocket feed (Polygon.io)
-        │  raw option quotes (NBBO ticks)
+Yahoo Finance (yfinance)
+        │  options chains polled every 60s
         ▼
-┌──────────────────────────┐
-│  PolygonOptionsClient    │  asyncio + uvloop + bounded queue (2,048 ticks)
-│  (ingestion layer)       │  ← reconnects automatically with exponential back-off
-└────────────┬─────────────┘
-             │  OptionTick (Pydantic-validated)
-             ▼
-┌──────────────────────────┐
-│  MathFilterEngine        │  Black-Scholes Greeks (SciPy + Intel MKL)
-│  (profiles layer)        │  Delta / IV / OI / Volume / Spread / DTE / ROC filters
-│                          │  Risk profiles: Conservative │ Moderate │ Aggressive
-└────────────┬─────────────┘
-             │  CandidateContract[0..5]  (top-ranked by annualised premium)
-             ▼
-┌──────────────────────────┐
-│  OllamaClient            │  async aiohttp → localhost:11434
-│  + PromptBuilder         │  llama3:8b, temp=0.15, max_tokens=512
-│  (ai layer)              │  Returns structured JSON → AIEvaluation[]
-└────────────┬─────────────┘
-             │
-             ▼
-      Rich terminal table  (→ swap for DB / webhook / Telegram alert)
+  YFinanceClient
+  - fetches all expiries for each symbol concurrently
+  - normalises each quote into an OptionTick object
+  - stores in a bounded thread-safe queue
+        │
+        ▼  every 60 seconds...
+  MathFilterEngine
+  - enriches missing Greeks via Black-Scholes (scipy + Intel MKL)
+  - runs 10 filter checks against your chosen risk profile
+  - returns top 5 contracts ranked by annualised return
+        │
+        ▼  only 2-5 contracts reach here
+  OllamaClient (llama3:8b — runs locally, zero cost)
+  - builds compact structured prompt
+  - POSTs to http://localhost:11434
+  - parses and validates JSON response
+        │
+        ▼
+  Rich terminal table
+  symbol | strike | delta/IV | annRoC% | AI recommendation | rationale
 ```
-
----
 
 ## Quick Start
 
 ```bash
 # 1. Clone and enter project
-git clone <repo> AeroQuant && cd AeroQuant
+cd ~/AeroQuant
 
-# 2. Bootstrap environment (installs deps, sets up Ollama P-core affinity)
+# 2. Create virtual environment
+python3 -m venv .venv
+source .venv/bin/activate
+
+# 3. Install dependencies
+pip install -r requirements.txt
+
+# 4. Intel MKL + Ollama performance tuning (run once)
 bash scripts/setup_intel.sh
 
-# 3. Activate venv and configure secrets
-source .venv/bin/activate
+# 5. Configure
 cp config/.env.example .env
-$EDITOR .env   # set POLYGON_API_KEY and OLLAMA_MODEL
+# No API key needed — Yahoo Finance is free
 
-# 4. Pull your Ollama model
+# 6. Pull Ollama model (~4.7 GB)
 ollama pull llama3:8b
 
-# 5. Run (conservative profile, SPY + QQQ + AAPL)
-python -m AeroQuant.main --profile conservative --symbols SPY QQQ AAPL
+# 7. Run
+python -m aeroquant.main --profile conservative --symbols SPY QQQ AAPL
+
+# Math-only mode (no Ollama required)
+python -m aeroquant.main --dry-run --symbols SPY QQQ
 ```
 
----
+## Risk Profiles
 
-## Directory Structure
+| Profile      | Delta Range | DTE Window | Option Types | Min OI |
+|-------------|-------------|------------|--------------|--------|
+| conservative | 0.05–0.15   | 21–45 days | Puts only    | 500    |
+| moderate     | 0.15–0.35   | 14–60 days | Calls & puts | 200    |
+| aggressive   | 0.25–0.50   | 7–30 days  | Calls & puts | 100    |
 
-```
-AeroQuant/
-├── AeroQuant/
-│   ├── __init__.py
-│   ├── main.py                    ← orchestration loop + CLI entry point
-│   ├── ingestion/
-│   │   ├── __init__.py
-│   │   ├── base.py                ← BaseDataClient (abstract, reconnection loop)
-│   │   └── polygon_client.py      ← Polygon.io WebSocket adapter
-│   ├── math/
-│   │   ├── __init__.py
-│   │   ├── greeks.py              ← Black-Scholes: price, delta, gamma, theta, vega, IV
-│   │   └── technicals.py          ← RSI, VWAP, SMA, support/resistance, UnderlyingContext
-│   ├── profiles/
-│   │   ├── __init__.py
-│   │   └── risk_profiles.py       ← RiskBoundary dataclasses + MathFilterEngine
-│   ├── ai/
-│   │   ├── __init__.py
-│   │   └── ollama_client.py       ← PromptBuilder + OllamaClient (aiohttp)
-│   └── utils/
-│       ├── __init__.py
-│       ├── models.py              ← Pydantic models: OptionTick, CandidateContract, AIEvaluation
-│       └── logging.py             ← structlog bootstrap (JSON / console)
-├── config/
-│   └── .env.example               ← Environment variable template
-├── scripts/
-│   └── setup_intel.sh             ← One-shot Debian + Intel MKL + Ollama setup
-├── tests/
-│   ├── unit/
-│   │   └── test_greeks_and_filter.py
-│   └── integration/
-├── pyproject.toml
-└── requirements.txt
-```
-
----
-
-## Intel Core Ultra 9 Acceleration Notes
-
-| Layer | Acceleration |
-|-------|-------------|
-| NumPy / SciPy (Greeks) | Intel MKL BLAS via `intel-mkl` apt package. Set `MKL_NUM_THREADS=6` (P-cores only). |
-| asyncio I/O loop | `uvloop` — libuv event loop, ~2-4x over stdlib asyncio on Linux. |
-| Ollama inference | `llama3:8b` runs fully in RAM on LPDDR5X. Set `CPUAffinity=0-11` in systemd override to pin to P-cores. |
-| OpenVINO (optional) | Intel Arc GPU inference. Run `setup_intel.sh` to install. Best for quantised models (Q4). |
-| Ollama thread count | `OLLAMA_NUM_PARALLEL=2`, `GOMAXPROCS=12` matches P-core thread count. |
-
----
-
-## Risk Profile Filter Boundaries
-
-| Criterion | Conservative | Moderate | Aggressive |
-|-----------|-------------|---------|-----------|
-| abs(Δ) range | 0.05 – 0.15 | 0.15 – 0.35 | 0.30 – 0.55 |
-| IV range | 12% – 55% | 15% – 90% | 20% – 300% |
-| Min Open Interest | 2,000 | 500 | 100 |
-| Min Daily Volume | 500 | 100 | 25 |
-| Max Bid-Ask Spread | 8% | 15% | 25% |
-| DTE window | 21 – 45 days | 14 – 60 days | 7 – 30 days |
-| Underlying universe | 20 large-cap + ETFs | Unrestricted | Unrestricted |
-| Option types | Puts only (CSP) | Calls + Puts | Calls + Puts |
-| Min annualised ROC | 8% | 5% | None |
-
----
-
-## Extending the System
-
-**Add a new data provider (e.g. Alpaca):**
-1. Create `AeroQuant/ingestion/alpaca_client.py`
-2. Subclass `BaseDataClient`
-3. Implement the 5 abstract methods
-4. Wire it in `main.py` based on `DATA_PROVIDER` env var
-
-**Add a new risk profile:**
-1. Add a new entry to the `PROFILES` dict in `risk_profiles.py`
-2. Instantiate the `RiskBoundary` dataclass with your bounds
-3. Add the new `RiskProfile` enum value in `models.py`
-No other code changes needed.
-
-**Swap the AI model:**
-Set `OLLAMA_MODEL=mistral:7b` (or any Ollama tag) in `.env` — no code changes.
-
----
-
-## Running Tests
+## Run Tests
 
 ```bash
-pytest tests/ -v --cov=AeroQuant
+pytest tests/ -v
 ```
+
+## Data Source
+
+Yahoo Finance via `yfinance` library — **completely free, no API key**.
+
+- 15-minute delayed data during market hours
+- Covers all US-listed equity options
+- Greeks sometimes included; missing ones computed locally via Black-Scholes
+
+## Hardware Optimisation
+
+Designed for Intel Core Ultra 9 (ASUS NUC 15 Pro+):
+- `uvloop` replaces Python asyncio event loop (2–4× I/O throughput)
+- Intel MKL BLAS for batch Greek computations (AVX-512 SIMD)
+- Ollama pinned to P-cores via systemd `CPUAffinity`

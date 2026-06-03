@@ -1,58 +1,44 @@
-# ============================================================
-# Real-Time Options Screener & AI Risk Adviser
-# requirements.txt — Intel Core Ultra 9 / Debian Linux
-# ============================================================
+# ─────────────────────────────────────────────
+#  AeroQuant — requirements.txt
+#  Data source: Yahoo Finance (yfinance) — no API key required
+#  Python: 3.13  |  OS: Debian Linux
+# ─────────────────────────────────────────────
 
 # --- Async I/O & Networking ---
-uvloop==0.19.0              # Drop-in asyncio replacement; uses libuv for ~2-4x throughput
-websockets==12.0            # RFC 6455 WebSocket client/server (async-native)
-aiohttp==3.9.5              # Async HTTP client for REST fallbacks & Ollama API
-httpx==0.27.0               # Modern HTTP/1.1 + HTTP/2 async client (Ollama alt transport)
+uvloop==0.21.0
+websockets>=12.0
+aiohttp>=3.9.5
+httpx>=0.27.0
 
-# --- Market Data & Financial Math ---
-pandas==2.2.2               # DataFrame core; use with Copy-on-Write (CoW) mode in 2.x
-numpy==1.26.4               # Array ops; links to system BLAS/MKL (see env setup below)
-scipy==1.13.1               # Black-Scholes greeks, norm distributions, optimization
-ta==0.11.0                  # Technical analysis indicators (RSI, VWAP, Bollinger, S/R)
-pandas-ta==0.3.14b          # Extended TA library layered on pandas DataFrames
+# --- Market Data (Yahoo Finance — free, no key) ---
+yfinance>=0.2.40
 
-# --- Intel Hardware Acceleration ---
-# OpenVINO for Ollama model acceleration on Arc GPU / NPU
-# Install separately (see scripts/setup_intel.sh) — pip-installable wheels available
-# openvino==2024.1.0        # Uncomment after running setup_intel.sh
-# openvino-dev==2024.1.0
+# --- Financial Math ---
+pandas>=2.3.3
+numpy>=1.26.4,<2.3
+scipy>=1.17.1
+ta>=0.11.0
 
-# Intel Extension for PyTorch (IPEX) — CPU/XPU acceleration for local model inference
-# intel-extension-for-pytorch==2.1.30  # Uncomment if using torch-based local models
-# torch==2.1.2+cpu           # Base torch for IPEX
+# --- Data Validation ---
+pydantic>=2.11.5
+pydantic-settings>=2.9.1
 
-# --- Data Validation & Typing ---
-pydantic==2.7.1             # Strict runtime data validation for option contract models
-pydantic-settings==2.3.1    # Settings management from env vars / .env files
+# --- Concurrency ---
+anyio>=4.9.0
+asyncio-throttle>=1.0.2
 
-# --- Concurrency & Queue Infrastructure ---
-anyio==4.4.0                # Async-agnostic concurrency primitives
-asyncio-throttle==1.0.2     # Rate-limit async coroutines (API quotas)
+# --- Logging & Output ---
+structlog>=25.3.0
+rich>=14.0.0
 
-# --- Structured Logging ---
-structlog==24.1.0           # Machine-parseable structured logs (JSON output)
-rich==13.7.1                # Terminal rendering for dev-mode live dashboards
+# --- Configuration ---
+python-dotenv>=1.1.0
 
-# --- Configuration & Secrets ---
-python-dotenv==1.0.1        # Load .env into os.environ
-dynaconf==3.2.5             # Layered config (env / TOML / YAML / secrets)
-
-# --- Caching & State ---
-diskcache==5.6.3            # Persistent on-disk LRU cache for historical IV/OI data
-msgpack==1.0.8              # Fast binary serialization for queue payloads
+# --- Caching ---
+diskcache>=5.6.3
+msgpack>=1.0.8
 
 # --- Testing ---
-pytest==8.2.0
-pytest-asyncio==0.23.7
-pytest-cov==5.0.0
-respx==0.21.1               # Mock aiohttp/httpx in tests
-
-# --- Dev & Profiling ---
-ipython==8.24.0
-line-profiler==4.1.3        # Line-level Python profiling
-py-spy==0.3.14              # Sampling profiler — attach to live PID without restart
+pytest>=8.4.0
+pytest-asyncio>=0.26.0
+pytest-cov>=6.1.0
