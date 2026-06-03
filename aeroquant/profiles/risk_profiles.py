@@ -1,21 +1,18 @@
 """
 aeroquant/profiles/risk_profiles.py
 ────────────────────────────────────
-Translates risk tolerance levels (Conservative / Moderate / Aggressive)
-into explicit mathematical filter boundaries, then applies them.
+Translates risk tolerance levels into explicit mathematical filter boundaries.
 
-Design principles:
-  - RiskBoundary is a frozen dataclass — pure data, not behaviour.
-  - All filtering logic lives in MathFilterEngine, not in boundaries.
-  - Every rejected contract reports ALL failure reasons, not just the first.
-  - PROFILES is the single source of truth for all thresholds.
+Key change from v1: contracts are now ranked by premium_score (fat premium
+quality = IV * |theta| / spread_pct) rather than raw annualised return.
+This ensures the LLM sees the genuinely fattest premium opportunities first.
 """
 from __future__ import annotations
 
 import math
 from dataclasses import dataclass
 from datetime import date
-from typing import List, Optional, Tuple
+from typing import List, Tuple
 
 from aeroquant.utils.logging import get_logger
 from aeroquant.utils.models import CandidateContract, OptionTick, OptionType, RiskProfile
@@ -23,108 +20,88 @@ from aeroquant.utils.models import CandidateContract, OptionTick, OptionType, Ri
 logger = get_logger(__name__)
 
 
-# ──────────────────────────────────────────────────────────────────────────────
-# Risk Boundary Definitions
-# ──────────────────────────────────────────────────────────────────────────────
-
 @dataclass(frozen=True)
 class RiskBoundary:
-    """
-    Mathematical constraints for a given risk profile.
-    All values are inclusive bounds unless noted.
-    """
-    # Delta range (absolute value)
-    delta_min:      float   # minimum |delta|
-    delta_max:      float   # maximum |delta|
-
-    # Days to expiry window
-    dte_min:        int     # minimum DTE
-    dte_max:        int     # maximum DTE
-
-    # Liquidity gates
-    min_open_interest:  int     # minimum open interest per contract
-    min_daily_volume:   int     # minimum daily volume
-    min_mid_price:      float   # minimum option mid-price ($)
-
-    # Spread quality (spread / mid_price — lower is tighter)
-    max_spread_pct:     float   # maximum bid-ask spread as % of mid
-
-    # IV range (decimal: 0.10 = 10%)
-    iv_min:         float
-    iv_max:         float
-
-    # Annualised return threshold (%)
+    """Mathematical constraints for a given risk profile."""
+    delta_min:             float
+    delta_max:             float
+    dte_min:               int
+    dte_max:               int
+    min_open_interest:     int
+    min_daily_volume:      int
+    min_mid_price:         float
+    max_spread_pct:        float
+    iv_min:                float
+    iv_max:                float
     min_annualised_return: float
+    allowed_types:         str = "both"
+    # New: minimum IV * |theta| product — ensures meaningful premium
+    min_premium_score:     float = 0.0
 
-    # Option type filter: "put", "call", or "both"
-    allowed_types:  str = "both"
 
-
-# ── Single source of truth for all profile thresholds ────────────────────────
 PROFILES: dict[RiskProfile, RiskBoundary] = {
 
     RiskProfile.CONSERVATIVE: RiskBoundary(
-        # Far OTM puts — premium generation with low assignment risk
+        # Far OTM puts — fat steady premium, low assignment risk
         delta_min=0.05,
-        delta_max=0.15,
+        delta_max=0.20,      # slightly widened to catch more candidates
         dte_min=21,
         dte_max=45,
-        min_open_interest=500,
-        min_daily_volume=50,
-        min_mid_price=0.10,
-        max_spread_pct=0.40,     # tight spread required
+        min_open_interest=300,
+        min_daily_volume=30,
+        min_mid_price=0.08,
+        max_spread_pct=0.45,
         iv_min=0.12,
-        iv_max=0.55,
-        min_annualised_return=6.0,
+        iv_max=0.60,
+        min_annualised_return=5.0,
         allowed_types="put",
+        min_premium_score=0.01,
     ),
 
     RiskProfile.MODERATE: RiskBoundary(
-        # Slightly closer to ATM — more premium, higher delta
+        # Mid-range delta — balance of premium and risk
         delta_min=0.15,
-        delta_max=0.35,
+        delta_max=0.40,
         dte_min=14,
         dte_max=60,
-        min_open_interest=200,
-        min_daily_volume=20,
+        min_open_interest=150,
+        min_daily_volume=15,
         min_mid_price=0.05,
-        max_spread_pct=0.50,
+        max_spread_pct=0.55,
         iv_min=0.10,
-        iv_max=0.80,
-        min_annualised_return=10.0,
+        iv_max=0.90,
+        min_annualised_return=8.0,
         allowed_types="both",
+        min_premium_score=0.005,
     ),
 
     RiskProfile.AGGRESSIVE: RiskBoundary(
-        # Near ATM, short DTE — maximum premium, maximum gamma risk
+        # Near ATM, short DTE — maximum premium capture
         delta_min=0.25,
-        delta_max=0.50,
-        dte_min=7,
+        delta_max=0.55,
+        dte_min=5,
         dte_max=30,
-        min_open_interest=100,
-        min_daily_volume=10,
+        min_open_interest=80,
+        min_daily_volume=8,
         min_mid_price=0.05,
-        max_spread_pct=0.60,
+        max_spread_pct=0.65,
         iv_min=0.10,
-        iv_max=2.00,
-        min_annualised_return=15.0,
+        iv_max=2.50,
+        min_annualised_return=12.0,
         allowed_types="both",
+        min_premium_score=0.002,
     ),
 }
 
 
-# ──────────────────────────────────────────────────────────────────────────────
-# Filter Engine
-# ──────────────────────────────────────────────────────────────────────────────
-
 class MathFilterEngine:
     """
     Applies risk boundary filters to a batch of OptionTick objects.
-
-    Usage:
-        engine = MathFilterEngine(profile=RiskProfile.CONSERVATIVE)
-        candidates = engine.filter(ticks)
+    Returns contracts ranked by premium_score descending (fattest premium first).
+    Sends up to MAX_CANDIDATES to the LLM for strike selection.
     """
+
+    MAX_CANDIDATES = 10   # increased from 5 — give LLM a fuller strike ladder
 
     def __init__(self, profile: RiskProfile) -> None:
         self.profile  = profile
@@ -133,28 +110,25 @@ class MathFilterEngine:
 
     def filter(self, ticks: List[OptionTick]) -> List[CandidateContract]:
         """
-        Filter and rank a list of ticks.
-
-        Returns up to MAX_CANDIDATES CandidateContracts sorted by
-        annualised return descending.
+        Filter ticks and return top candidates ranked by premium_score.
         """
-        MAX_CANDIDATES = 5
-        passed: List[Tuple[CandidateContract, List[str]]] = []
+        passed: List[CandidateContract] = []
 
         for tick in ticks:
-            ok, reasons = self._check(tick)
+            ok, _ = self._check(tick)
             if ok:
-                candidate = CandidateContract(tick=tick)
-                passed.append((candidate, reasons))
+                passed.append(CandidateContract(tick=tick))
 
-        # Sort by annualised return (best first)
-        passed.sort(key=lambda x: x[0].annualised_return, reverse=True)
-        top = [c for c, _ in passed[:MAX_CANDIDATES]]
+        # Sort by premium_score (fat premium first), break ties by annualised_return
+        passed.sort(
+            key=lambda c: (c.premium_score, c.annualised_return),
+            reverse=True,
+        )
+        top = passed[:self.MAX_CANDIDATES]
 
-        # Assign composite scores (1.0 = best in batch)
+        # Assign relative filter scores (1.0 = best in batch)
         for i, candidate in enumerate(top):
             score = 1.0 - (i / max(len(top), 1))
-            # Pydantic model — update via model_copy
             top[i] = candidate.model_copy(update={"filter_score": round(score, 3)})
 
         logger.info(
@@ -167,77 +141,72 @@ class MathFilterEngine:
         return top
 
     def _check(self, tick: OptionTick) -> Tuple[bool, List[str]]:
-        """
-        Run all 10 filter checks against the tick.
-        Collects ALL failure reasons (does not short-circuit).
-
-        Returns:
-            (passed: bool, reasons: list of failure strings)
-        """
+        """Run all filter checks. Collects ALL failure reasons."""
         b = self.boundary
         reasons: List[str] = []
 
-        # 1. Option type filter
+        # 1. Option type
         if b.allowed_types != "both":
             if tick.option_type.value != b.allowed_types:
                 reasons.append(f"type={tick.option_type.value} not in allowed={b.allowed_types}")
 
-        # 2. Delta bounds (use absolute value)
+        # 2. Delta bounds
         delta = tick.delta
         if delta is None:
-            reasons.append("delta=None (could not be computed)")
+            reasons.append("delta=None")
         else:
             abs_delta = abs(delta)
             if not (b.delta_min <= abs_delta <= b.delta_max):
-                reasons.append(
-                    f"|delta|={abs_delta:.3f} outside [{b.delta_min}, {b.delta_max}]"
-                )
+                reasons.append(f"|delta|={abs_delta:.3f} outside [{b.delta_min},{b.delta_max}]")
 
-        # 3. Days to expiry
+        # 3. DTE
         today = date.today()
         dte   = (tick.expiry - today).days
         if not (b.dte_min <= dte <= b.dte_max):
-            reasons.append(f"dte={dte} outside [{b.dte_min}, {b.dte_max}]")
+            reasons.append(f"dte={dte} outside [{b.dte_min},{b.dte_max}]")
 
         # 4. Open interest
         if tick.open_interest < b.min_open_interest:
-            reasons.append(
-                f"open_interest={tick.open_interest} < min={b.min_open_interest}"
-            )
+            reasons.append(f"oi={tick.open_interest} < min={b.min_open_interest}")
 
-        # 5. Daily volume
+        # 5. Volume
         if tick.volume < b.min_daily_volume:
-            reasons.append(f"volume={tick.volume} < min={b.min_daily_volume}")
+            reasons.append(f"vol={tick.volume} < min={b.min_daily_volume}")
 
         # 6. Mid price floor
         if tick.mid_price < b.min_mid_price:
-            reasons.append(f"mid_price={tick.mid_price:.4f} < min={b.min_mid_price}")
+            reasons.append(f"mid={tick.mid_price:.4f} < min={b.min_mid_price}")
 
         # 7. Spread quality
         if tick.mid_price > 0 and tick.spread > 0:
             spread_pct = tick.spread / tick.mid_price
             if spread_pct > b.max_spread_pct:
-                reasons.append(
-                    f"spread_pct={spread_pct:.2f} > max={b.max_spread_pct}"
-                )
+                reasons.append(f"spread_pct={spread_pct:.2f} > max={b.max_spread_pct}")
 
-        # 8. Implied volatility range
+        # 8. IV range
         iv = tick.implied_vol
         if iv is None or iv <= 0:
-            reasons.append("implied_vol=None")
+            reasons.append("iv=None")
         elif not (b.iv_min <= iv <= b.iv_max):
-            reasons.append(f"iv={iv:.3f} outside [{b.iv_min}, {b.iv_max}]")
+            reasons.append(f"iv={iv:.3f} outside [{b.iv_min},{b.iv_max}]")
 
-        # 9. DTE > 0 (can't price an expired option)
+        # 9. Not expired
         if dte <= 0:
             reasons.append(f"expired (dte={dte})")
 
-        # 10. Annualised return threshold (approximate at filter time)
+        # 10. Annualised return threshold
         if dte > 0 and tick.strike > 0 and tick.mid_price > 0:
             ann_return = (tick.mid_price / tick.strike) * (365 / dte) * 100
             if ann_return < b.min_annualised_return:
-                reasons.append(
-                    f"ann_return={ann_return:.1f}% < min={b.min_annualised_return}%"
-                )
+                reasons.append(f"ann_return={ann_return:.1f}% < min={b.min_annualised_return}%")
+
+        # 11. Premium score threshold (iv * theta product)
+        iv    = tick.implied_vol or 0.0
+        theta = abs(tick.theta or 0.0)
+        sp    = max((tick.spread / tick.mid_price) if tick.mid_price > 0 else 1.0, 0.01)
+        if iv > 0 and theta > 0:
+            ps = (iv * theta * 1000) / sp
+            if ps < b.min_premium_score:
+                reasons.append(f"premium_score={ps:.4f} < min={b.min_premium_score}")
 
         return (len(reasons) == 0), reasons

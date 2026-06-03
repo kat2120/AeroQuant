@@ -5,9 +5,10 @@ Canonical data models for the entire pipeline.
 
 Flow:
   raw yfinance dict
-      → OptionTick         (normalised, immutable snapshot)
-      → CandidateContract  (after math filter — enriched with analytics)
-      → AIEvaluation       (after Ollama — recommendation + rationale)
+      → OptionTick              (normalised, immutable snapshot)
+      → CandidateContract       (after math filter — enriched with analytics)
+      → StrikeRecommendation    (LLM picks a specific strike with reasoning)
+      → ScreeningResult         (final bundle for display)
 """
 from __future__ import annotations
 
@@ -34,10 +35,10 @@ class RiskProfile(str, Enum):
 
 
 class Recommendation(str, Enum):
-    STRONG_PASS = "strong_pass"
-    PASS        = "pass"
-    NEUTRAL     = "neutral"
-    AVOID       = "avoid"
+    STRONG_PASS  = "strong_pass"
+    PASS         = "pass"
+    NEUTRAL      = "neutral"
+    AVOID        = "avoid"
     STRONG_AVOID = "strong_avoid"
 
 
@@ -60,11 +61,11 @@ class OptionTick(BaseModel):
     model_config = {"frozen": True}
 
     # Identity
-    symbol:          str            # e.g. "SPY"
+    symbol:          str
     option_type:     OptionType
     strike:          float
     expiry:          date
-    contract_symbol: str            # e.g. "SPY240119P00430000"
+    contract_symbol: str
 
     # Quote
     bid:             float = 0.0
@@ -110,14 +111,15 @@ class OptionTick(BaseModel):
 class CandidateContract(BaseModel):
     """
     Produced exclusively by MathFilterEngine.
-    Carries the original tick plus derived analytics.
+    Carries the original tick plus derived analytics including premium score.
     """
     tick:              OptionTick
-    dte:               int    = 0     # days to expiry
-    moneyness:         float  = 0.0   # strike / underlying_price
+    dte:               int    = 0
+    moneyness:         float  = 0.0
     annualised_return: float  = 0.0   # (premium / strike) * (365 / dte) * 100
-    spread_pct:        float  = 0.0   # spread / mid_price  — quality metric
+    spread_pct:        float  = 0.0   # spread / mid — quality metric
     filter_score:      float  = 0.0   # composite rank score (higher = better)
+    premium_score:     float  = 0.0   # fat premium score: IV * |theta| / (spread_pct + 0.01)
 
     @model_validator(mode="after")
     def _compute_derived(self) -> "CandidateContract":
@@ -136,17 +138,45 @@ class CandidateContract(BaseModel):
         if t.mid_price > 0 and t.spread > 0:
             self.spread_pct = round(t.spread / t.mid_price, 4)
 
+        # Premium score: reward high IV and fast theta decay, penalise wide spreads
+        iv    = t.implied_vol or 0.0
+        theta = abs(t.theta or 0.0)
+        sp    = self.spread_pct if self.spread_pct > 0 else 0.01
+        if iv > 0 and theta > 0:
+            self.premium_score = round((iv * theta * 1000) / sp, 4)
+
         return self
 
 
 # ──────────────────────────────────────────────────────────────────────────────
-# Stage 3 — AI evaluation output
+# Stage 3 — LLM strike recommendation
 # ──────────────────────────────────────────────────────────────────────────────
+
+class StrikeRecommendation(BaseModel):
+    """
+    The LLM's output: picks the single best strike for a given symbol
+    and provides full technical reasoning.
+    """
+    symbol:               str
+    recommended_strike:   float
+    option_type:          str                    # "call" or "put"
+    expiry:               str                    # ISO date string
+    contract_symbol:      str
+    recommendation:       Recommendation
+    confidence:           ConfidenceLevel
+    entry_price:          float                  # suggested mid to target
+    exit_target:          float                  # price at which to close / take profit
+    max_loss:             float                  # defined risk or margin required
+    annualised_return:    float
+    technical_reasoning:  str = Field(max_length=500)   # why this strike given technicals
+    premium_reasoning:    str = Field(max_length=300)   # why this premium is fat
+    key_risk:             str = Field(max_length=200)
+    evaluated_at:         datetime = Field(default_factory=datetime.utcnow)
+
 
 class AIEvaluation(BaseModel):
     """
-    Validated output from OllamaClient.
-    Strictly typed — model cannot hallucinate arbitrary recommendation strings.
+    Legacy per-contract evaluation — kept for fallback / math-only mode display.
     """
     contract_symbol: str
     recommendation:  Recommendation
@@ -157,6 +187,7 @@ class AIEvaluation(BaseModel):
 
 
 class ScreeningResult(BaseModel):
-    """Bundles a candidate with its AI evaluation for display/storage."""
-    candidate:  CandidateContract
-    evaluation: Optional[AIEvaluation] = None
+    """Bundles a candidate with its AI strike recommendation for display."""
+    candidate:           CandidateContract
+    strike_pick:         Optional[StrikeRecommendation] = None
+    evaluation:          Optional[AIEvaluation] = None   # fallback if strike_pick unavailable
