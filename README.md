@@ -1,7 +1,6 @@
 # AeroQuant — Options Screening Engine
 
-Real-time options screening engine with local AI risk adviser.
-**No API key required** — uses Yahoo Finance (free, 15-min delayed data).
+Real-time options screening engine with local AI risk adviser. **No API key required** — uses Yahoo Finance (free, 15-min delayed data).
 
 ## Architecture
 
@@ -31,11 +30,44 @@ Yahoo Finance (yfinance)
   symbol | strike | delta/IV | annRoC% | AI recommendation | rationale
 ```
 
+## Project Structure
+
+```
+AeroQuant/
+├── aeroquant/
+│   ├── __init__.py
+│   ├── main.py
+│   ├── utils/
+│   │   ├── __init__.py
+│   │   ├── logging.py
+│   │   └── models.py
+│   ├── math/
+│   │   ├── __init__.py
+│   │   ├── greeks.py
+│   │   └── technicals.py
+│   ├── ingestion/
+│   │   ├── __init__.py
+│   │   └── yfinance_client.py
+│   ├── ai/
+│   │   ├── __init__.py
+│   │   └── ollama_client.py
+│   └── profiles/
+│       ├── __init__.py
+│       └── risk_profiles.py
+├── scripts/
+│   └── setup_intel.sh
+├── config/
+│   └── .env.example
+├── pyproject.toml
+└── requirements.txt
+```
+
 ## Quick Start
 
 ```bash
 # 1. Clone and enter project
-cd ~/AeroQuant
+git clone https://github.com/kat2120/AeroQuant.git
+cd AeroQuant
 
 # 2. Create virtual environment
 python3 -m venv .venv
@@ -64,7 +96,7 @@ python -m aeroquant.main --dry-run --symbols SPY QQQ
 ## Risk Profiles
 
 | Profile      | Delta Range | DTE Window | Option Types | Min OI |
-|-------------|-------------|------------|--------------|--------|
+| ------------ | ----------- | ---------- | ------------ | ------ |
 | conservative | 0.05–0.15   | 21–45 days | Puts only    | 500    |
 | moderate     | 0.15–0.35   | 14–60 days | Calls & puts | 200    |
 | aggressive   | 0.25–0.50   | 7–30 days  | Calls & puts | 100    |
@@ -86,6 +118,7 @@ Yahoo Finance via `yfinance` library — **completely free, no API key**.
 ## Hardware Optimisation
 
 Designed for Intel Core Ultra 9 (ASUS NUC 15 Pro+):
+
 - `uvloop` replaces Python asyncio event loop (2–4× I/O throughput)
 - Intel MKL BLAS for batch Greek computations (AVX-512 SIMD)
 - Ollama pinned to P-cores via systemd `CPUAffinity`
